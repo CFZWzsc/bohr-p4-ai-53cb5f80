@@ -1,0 +1,17 @@
+skill_name: ai-edit-triage-lab
+release: "1.0.0"
+language: python
+python_min_version: "3.10"
+primary_cli: bin/triage_lab_cli.py
+safe_smoke_cli: scripts/run_skill_safe.py
+package_module: ai_edit_triage_lab
+stdlib_only_core: true
+optional_pdf_backends:
+  - PyMuPDF
+  - pypdf
+sandbox_paths:
+  input: /input
+  workspace: /app/work
+  deliverables: /app/output
+budget:
+  result_json_max_bytes: 22528

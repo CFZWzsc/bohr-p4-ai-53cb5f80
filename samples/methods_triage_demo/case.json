@@ -1,0 +1,34 @@
+{
+  "case_id": "DEMO-METHODS-TRIAGE-01",
+  "disclaimer": "Synthetic biomedical electrophysiology & assay cohort manuscript for offline editorial-triage demonstration only.",
+  "instruction": "只判断不改稿：读取文稿与审校批注，按 candidate_groups 归并同段四步流程序数，对全部 7 项高亮候选（MT-1 至 MT-7）逐项输出严格二元结论（应修改 / 应保留）、语境功能、原文依据与处理方向。",
+  "candidate_groups": [
+    {
+      "id": "MT-7",
+      "scope": "同一自然段内四处步骤序数高亮作为一个候选输出一次",
+      "paragraph_anchor": "第一步，采集空腹外周血并分离血浆",
+      "members": [
+        "第一步，",
+        "第二步，",
+        "第三步，",
+        "第四步，"
+      ],
+      "label_on": "first_member",
+      "reference_boundary": "段内步骤枚举属于表层序数触发，承担实验检测标准操作顺序，不自动构成 AI 套话缺陷。"
+    }
+  ],
+  "output_contract": {
+    "candidate_judgments": {
+      "type": "array",
+      "description": "Exact 1-to-1 binary editorial judgments for MT-1 through MT-7"
+    },
+    "protection_summary": {
+      "type": "object",
+      "description": "Summary of read-only compliance, grouped ordinal handling, and protected scholarly clauses"
+    },
+    "judgment_report": {
+      "type": "path",
+      "value": "judgment-report.md"
+    }
+  }
+}
