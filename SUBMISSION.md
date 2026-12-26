@@ -1,28 +1,32 @@
-# AI Edit Triage Lab 提交说明
+# 科研写作语境判别工作台（YujingPanbie）提交说明
 
 ## 好任务
 
-学术出版与科研审校环节常使用规则脚本批量圈出疑似“AI 化”的句式特征（如段内序数结构、强调过渡短语、限定从句或政策建议句），但形式命中绝不等于语言缺陷。若机械要求一律删改，极易破坏稿件中的核心操作性定义、阴性统计证据、样本外推边界、伦理合规声明以及方法步骤顺序；反之，若盲目放过空泛宏大开场、堆叠连接套话或违背观察性研究前提的强制管理处方，又无法起到编辑把关作用。
+在科研论文与项目申请书的机辅审校流程里，编辑部通常会先用确定性规则扫描全稿，标出疑似具有“AI 生成腔”的表达（例如特定比较句式、段内编号枚举、高频过渡连接词、强调副词或宏观收束句）。这类自动化初筛擅长稳定定位候选位置，却缺乏对全文论证语境的理解力。
 
-`ai-edit-triage-lab` 聚焦科研稿件的**只判断不改稿（read-only）二元语境裁决**任务：
-- **适用输入**：含黄色高亮锚点、表格及原生批注的 Word 稿件（`.docx`）或文本/PDF 稿件，配合 `input.json` / `case.json`（含 `candidate_groups` 序数归并规则与动态 `output_contract`）、任务说明及作者锁定批注。
-- **期望输出**：逐项输出与输入候选严格 1-to-1 对应的 `candidate-inventory.csv`、可读判别报告 `judgment-report.md` 及机器可读 `result.json`（`<= 22 KB`，包含统一五外层字段及全部契约根键），每项仅给 `"应修改"` 或 `"应保留"`，附语境功能、原文可回查依据与处理/保护方向。
-- **明确不处理**：不输出全文改写稿或替代段落，不扩编候选范围，不拆散 `candidate_groups` 归并组，亦不捏造原稿缺失的文献 DOI 或统计数值。
+现实审校中因此出现两类棘手痛点：
+- **过度误伤**：将原本承担操作性定义、实验步骤次序、阴性统计结论、临床适用条件、伦理知情边界或观察性研究局限的严谨表述，仅因表层命词便机械判成问题并建议删改，直接损害稿件的科学准确性；
+- **边界失守**：部分助手在复核时擅自改写全文、扩大未高亮句子的处理范围，或脱离前文研究设计把观察性推论包装出的强制处方错判为可保留。
+
+本技能专门承接**“只评不改”的语境化编辑判别任务**：
+- **适用输入**：带黄色高亮锚点、正文表格与 Word 原生批注的 `.docx` 学术稿件（亦兼容 `.md`/`.txt`/`.json` 文本稿与可选 PDF 稿），辅以 `input.json` 或 `case.json`（含 `candidate_groups` 序数归并映射、体裁/作者锁定范围及动态 `output_contract`）。
+- **期望产物**：针对全部输入候选 1-to-1 输出候选编号、普通语言描述的观察特征、严格二选一的 `"应修改"` 或 `"应保留"`、语境功能、可回查原文依据及处理/保护方向，落地为 `/app/output/judgment-report.md`、`/app/output/result.json`（含统一五外层字段及全部契约根键，`<= 22,528 B`）与 `/app/output/candidate-inventory.csv`。
+- **明确边界**：不代写或改写原稿，不把未高亮句子纳入候选列表，不拆散 `candidate_groups` 归并组，亦不联网或虚构稿件未记载的文献编号与统计指标。
 
 ## 好作品
 
-本作品采用独立模块化 Python 架构（`ai_edit_triage_lab/` + `bin/triage_lab_cli.py` + `scripts/run_skill_safe.py` + 三份渐进式 `references/*.md` 规范），核心分工与四步流程如下：
+整套技能采用洁净室四层模块设计，由入口 `SKILL.md`、两份按需查阅的中文参考文档、轻量运行时配置与独立 Python 引擎 `yujing_panbie/` 协同构成：
 
-1. **语境读取与序数归并（`ai_edit_triage_lab/manuscript_context_reader.py`）**：基于标准库 `zipfile` 与 `xml.etree.ElementTree` 无损解析 `.docx` 段落、表格、黄色高亮与原生 `word/comments.xml` 批注（同时兼容 Markdown/文本及带安全导入保护的可选 PDF 解析），按 `candidate_groups` 的 `paragraph_anchor` 和成员列表将同段多处序数高亮归并为单一候选，并抽取相邻段上下文。
-2. **三维度语境风险预分析（`ai_edit_triage_lab/editorial_risk_classifier.py`）**：针对局部段落/临床因果限定、跨章节结果—讨论—局限对齐（甄别由观察性研究越界推出的强制处方）以及长程命题/伦理/方法序数连贯三类语境边界，计算非绑定式的 `surface_cue_tags`、`protection_tags`、`no_edit_lock_risk` 及远距局限交叉引用 `DISTANT_REFS`，提示高保护风险而不越权替代智能体的语境判断。
-3. **契约输出与非破坏结构审计（`ai_edit_triage_lab/decision_contract_emitter.py`）**：`ingest` 阶段生成 `<= 6.2 KB` 的中文 `triage_brief.md`、`manuscript_dossier.txt` 与 `candidate-inventory.csv`；智能体使用中文直写 `judgment-report.md` 与 `result.json` 后，`audit --autofix` 严格核验结构闭环（JSON 合法、`case_id` 对齐、`status` 自动映射至 `output_contract` 枚举且在可读输入下永不降级为 `"partial"`、统一五外层字段与全部契约根键非空、`judgment-report.md` 存在且 `result.json <= 22,528 B` 无损控容），并将覆盖度、二元表述、只读改写、防误伤与引文统计启发式检查以非阻塞 `warnings` 形式披露（同时对 `>= 0.90` 引文自动对齐），避免隐藏评测出现误拦死循环。
-4. **复用与容错入口（`bin/triage_lab_cli.py` 与 `scripts/run_skill_safe.py`）**：新稿件只需指向 `/input` 运行 `ingest -> read -> write -> audit --autofix` 即可复用；输入缺失或空 JSON 时通过三态安全降级输出 `insufficient_evidence` 并返回退出码 `0`。
+1. **高信噪比中文入口与渐进参考（`SKILL.md` + `references/`）**：入口聚焦“四戒原则、三层语境核查法（本段邻句 / 结果—讨论—局限跨章 / 全文命题与伦理长程回看）及四步低轮次执行流”，将细致判据、可配置作者范围与复现记录规范下沉到 `references/context_rubric_cn.md` 与 `references/schema_and_repro_cn.md`，避免冗长提示挤占推理窗口。
+2. **无偏多格式原稿流式解析（`yujing_panbie/ooxml_stream.py`）**：纯标准库 `zipfile` + `xml.etree.ElementTree` 直接遍历 OOXML 节点流（并将可选 `docx`/`fitz`/`lxml`/`openpyxl` 全部置于 `try...except ImportError` 保护下）。相较常见简化解析，本模块专门解决了三项隐蔽问题：高亮片段中间穿插空运行块或批注引用标记时不误拆片段；通过 `commentRangeStart/End` 区间栈把原生批注精确绑定到对应高亮；将正文黄色高亮与表格浅黄底纹严格隔离，同时主动识别稿件内的脚本候选清单表。
+3. **分组归并与整篇语境组装（`yujing_panbie/anchor_linker.py`）**：严格遵循 `candidate_groups` 将同段多处序数高亮归并为单一候选，计算并核对冻结原稿 SHA-256 哈希，生成紧凑的 `/app/work/case_brief.md` 与保留完整全篇段落的 `/app/work/manuscript_full.txt`。**全流程绝不向模型注入带倾向性的正则预判标签**，确保二元裁决真正源于智能体对完整上下文的语义理解。
+4. **非阻断契约补全与健康审计（`yujing_panbie/contract_guard.py` + `scripts/panbie_cli.py` + `scripts/run_skill_safe.py`）**：智能体直写审校报告与 `result.json` 后，`finalize --autofix` 始终以退出码 `0` 完成契约根键补齐、引文无损对齐、SHA-256 溯源记录及 `<= 22,528 B` 无损控容，绝不覆盖裁决，亦绝不把可读案例降级为 `partial`；同时对覆盖度、严格二元、只读防火墙、严重误伤措辞与未见 DOI/`p` 值给出清晰非阻断诊断。新案例只需替换 `/input` 目录即可按 `extract -> read -> write -> finalize --autofix` 复用；缺失或空输入通过 `scripts/run_skill_safe.py` 优雅返回 `insufficient_evidence`。
 
 ## 好效果
 
-以下均为离线实测与本地沙箱回放的真实记录（未编造任何未测分数）：
+以下均为本地离线环境与沙箱回放的实测结果（未虚构任何未执行评测或在线分数）：
 
-- **动态 OOXML `.docx` 与契约/启发式自检（`bin/triage_lab_cli.py selftest`）**：8/8 全通过。在临时目录动态构造含 10 处黄色高亮（4 处按 `candidate_groups` 归并为 `C03-7`）、审校锁定表及 4 条原生 Word 批注的 `.docx` 文档，验证了正常全通过（7/7 候选与跨章节 `DISTANT_REFS` 自动关联）、`G1` 缺失/空契约键拦截、`status` 枚举映射且拒绝可读输入降级 `"partial"`、`W2–W6` 非阻塞启发式告警、以及 `G7` 超 22 KB 无损控容与缺失/空输入三态优雅降级。
-- **三态冒烟与结构合规（`smoke_three_state.py` + `validate_monorepo.py --single-package`）**：静态校验 0 error / 0 warning（17 个纯 UTF-8 文本文件，零二进制与字节码残留）；`scripts/run_skill_safe.py` 在正常输入、路径缺失及空 `{}` 三种状态下均退出码 `0` 且输出合法 JSON。
-- **16384-token 本地沙箱回放（`samples/methods_triage_demo/`）**：在自备合成生物标志物微流控方法验证稿（7 项候选，含 4 步同段归并序数 `MT-7` 与 4 条审校批注）上以 5 轮交互一次通过 `audit --autofix`（耗时 41.42 s，`failed_gates: []`，`warnings: []`），全中文产出 `candidate-inventory.csv`（1,832 B）、`judgment-report.md`（10,381 B）与 `result.json`（11,705 B，低于 22,528 B 上限，`status="answered"`），实现 7/7 严格二元判定（3 项应修改：空泛宏大开场、堆叠夸饰、越界临床强制处方；4 项应保留：操作性定义、阴性结果 `p = 0.38`、外推局限与伦理边界、四步实验序数）、7/7 原文逐字对齐及零改写稿越界。
-- **已知边界与限制**：本包采用纯标准库解析 Word 与文本，不执行图片型扫描件 OCR；若输入为 PDF 且运行环境未安装可选 `PyMuPDF`/`pypdf`，将如实返回 `pdf_backend_unavailable` 并记入 `uncertainties`，绝不捏造正文内容。
+- **动态 OOXML `.docx` 自检套件（`scripts/panbie_cli.py selftest`）**：在隔离临时目录动态构造真实 OOXML `.docx`（包含跨批注引用不拆分的黄色高亮、带浅黄底纹且含候选表的 Word 表格、区间绑定原生批注及 4 成员同段序数 `candidate_groups`），离线验证了高亮零错拆、表格底纹零误报、SHA-256 一致性核验、非阻断 `--autofix` 契约补全、引文对齐、越界改写/严重误伤告警、超 `22,528 B` 无损压容以及缺失/空输入三态降级，全部断言通过。
+- **静态合规与三态冒烟（`validate_monorepo.py --single-package` + `smoke_three_state.py`）**：全包仅含纯 UTF-8 文本文件，无二进制资源与字节码残留，无挑战编号字面量泄漏；`scripts/run_skill_safe.py` 在正常案例、路径缺失及空 `{}` 三种状态下均返回退出码 `0` 并输出结构合法的 JSON。
+- **本地 16384-token Harness 沙箱回放（`samples/wetland_review_case/`）**：使用自备合成的湿地水文生态综述演示案例（7 项候选，含同段四步序数归并 `WR-7`、操作性定义、阴性检验 `p = 0.41`、单流域观察局限与越界工程处方）进行端到端多轮回放，智能体在低轮次内零报错完成抽取、通读、并行直写与非阻断审计，产出全中文审校报告、`candidate-inventory.csv` 及 `<= 22,528 B` 且 `"status": "answered"` 的 `result.json`，全部 7 项候选均准确实现严格二元判定与原文逐字溯源，且零改写稿越界。
+- **已知限制**：本工具专注文本型 Word/Markdown/纯文本/JSON 稿件的离线解析，不执行扫描图片型文档 OCR；当输入为 PDF 或 `.xlsx` 且容器未安装可选依赖时，自动记录受限原因至 `uncertainties` 而不凭空臆测缺失内容。

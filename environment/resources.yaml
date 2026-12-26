@@ -1,17 +1,60 @@
-skill_name: ai-edit-triage-lab
-release: "1.0.0"
-language: python
-python_min_version: "3.10"
-primary_cli: bin/triage_lab_cli.py
-safe_smoke_cli: scripts/run_skill_safe.py
-package_module: ai_edit_triage_lab
-stdlib_only_core: true
-optional_pdf_backends:
-  - PyMuPDF
-  - pypdf
-sandbox_paths:
-  input: /input
-  workspace: /app/work
-  deliverables: /app/output
-budget:
+# Runtime resource & reproducibility specification for YujingPanbie
+skill_name: yujing-panbie-kit
+version: "2.0.0"
+entrypoint: SKILL.md
+mount_path: /skills/weekly-skill
+
+runtime:
+  python_min_version: "3.9"
+  network_required: false
+  deterministic_preprocessing: true
+  bytecode_policy: "python3 -B (PYTHONDONTWRITEBYTECODE=1)"
+  model_and_randomness:
+    note: "Model ID, temperature, and seed are governed by the host Harbor harness; preprocessing & contract auditing are 100% deterministic with zero random state."
+
+dependencies:
+  required_stdlib:
+    - zipfile
+    - xml.etree.ElementTree
+    - json
+    - csv
+    - hashlib
+    - difflib
+    - re
+    - pathlib
+  optional_guarded:
+    - name: python-docx
+      import_module: docx
+      fallback: "pure-stdlib OOXML zipfile+ElementTree stream parser"
+    - name: PyMuPDF
+      import_module: fitz
+      fallback: "pypdf or explicit pdf_backend_unavailable uncertainty"
+    - name: openpyxl
+      import_module: openpyxl
+      fallback: "explicit xlsx_backend_unavailable uncertainty"
+
+io_contract:
+  input_root: /input
+  work_root: /app/work
+  output_root: /app/output
+  accepted_configs:
+    - input.json
+    - case.json
+  accepted_manuscripts:
+    - ".docx"
+    - ".md"
+    - ".txt"
+    - ".tex"
+    - ".json"
+    - ".pdf"
   result_json_max_bytes: 22528
+  outer_fields:
+    - case_id
+    - result
+    - evidence
+    - status
+    - uncertainties
+  status_semantics:
+    answered: "Readable manuscript processed and all extracted candidates judged strictly in read-only mode."
+    insufficient_evidence: "Input directory missing, empty, or contains no readable manuscript/candidates."
+    partial: "Only used when the author/runtime explicitly reports truncated or unreadable core materials; never forced onto complete runs."

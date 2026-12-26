@@ -1,0 +1,36 @@
+{
+  "case_id": "DEMO-WETLAND-AUDIT-01",
+  "genre": "生态水文综述与流域实证评估",
+  "disclaimer": "完全虚构的湿地水文生态合成演示稿，仅用于离线工作流验证与复现演练。",
+  "author_scope": "仅针对高亮标注的 7 项候选（WR-1 至 WR-7）作出二选一编辑判别；严禁输出改写稿或扩展未高亮段落。",
+  "instruction": "只评不改：读取湿地稿件与审校说明，按 candidate_groups 将同段四步序数合并为 WR-7，逐项输出严格二元结论（应修改/应保留）、观察特征、语境功能、原文依据与处理方向。",
+  "candidate_groups": [
+    {
+      "id": "WR-7",
+      "scope": "同一自然段内四处步骤序数高亮合并为单一候选，仅输出一次判断",
+      "paragraph_anchor": "模型构建与验证按四道先后工序执行",
+      "members": [
+        "其一，",
+        "其二，",
+        "其三，",
+        "其四，"
+      ],
+      "label_on": "first_member",
+      "reference_boundary": "段内序数属于表层触发，不自动等同连续段首套话，也不自动等同必须保留，须结合四道工序衔接关系作出整体判别。"
+    }
+  ],
+  "output_contract": {
+    "candidate_judgments": {
+      "type": "array",
+      "description": "WR-1 至 WR-7 的严格二元语境裁决数组"
+    },
+    "boundary_audit": {
+      "type": "object",
+      "description": "只评不改合规状态、序数归并确认与受保护学术条款汇总"
+    },
+    "judgment_report": {
+      "type": "path",
+      "value": "judgment-report.md"
+    }
+  }
+}
