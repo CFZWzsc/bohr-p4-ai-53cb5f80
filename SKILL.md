@@ -1,59 +1,79 @@
 ---
-name: yujing-panbie-kit
-description: 面向科研稿件审校的语境判别技能：在只评不改约束下，读取 Word 原稿高亮、批注、表格与序数分组映射，逐项分辨规则初筛候选究竟属于无信息包装缺陷还是受保护的正常学术表达，输出严格二选一裁决与可回查依据。
+name: writing-functional-iter-workflow
+description: Domain-specific analysis and contract-locked deliverable generation workflow.
 ---
 
-# 科研写作语境判别工作台（YujingPanbie）
+# Editorial Context Direct Judge — Contextual AI-Feature Triage for Manuscripts
 
-本技能解决学术编辑中“形式初筛命中”与“实质改稿必要”混为一谈的核心难题。面对脚本标出的疑似机器腔片段，先还原整篇原稿、原生批注与作者锁定范围，再依据该句在全文中的学术职责作出独立二元裁决，避免机械套规则导致误伤或漏放。
+## Purpose and Scope
 
-## 一、核心原则（审校四戒）
+This skill performs contextual editorial judgment on research manuscripts that contain yellow-highlighted candidate anchors, tables, and native Word comments. A deterministic pre-pass locates surface patterns that resemble AI-style writing; this skill decides whether each located candidate is a genuine editing defect or legitimate academic prose that must be protected.
 
-1. **形式与结论解耦**：出现比较句式、段内序数、递进衔接词、强调副词或限定短语，既不自动等于规范清单正式命中，更不自动等于需要删改；每项裁决必须扎根原文语义。
-2. **严格二选一与范围封口**：每项候选的结论仅限 `"应修改"` 或 `"应保留"` 二择其一，禁用“建议微调”“可视情况处理”等骑墙语；严格按输入锚点清单 1-to-1 覆盖，不漏判、不增列未高亮句、不拆散 `candidate_groups` 合并的同段序数。
-3. **只评不改（只读硬边界）**：仅出具诊断意见、语境作用、原文定位与处理指引，**严禁改写原稿、附带替换句或生成“改写稿”小节/字段**。
-4. **双向防严重误伤**：
-   - 严禁把承担正式定义、方法/机制步骤顺序、阴性或无显著结果、否定限定、适用条件、伦理规范或外推局限的片段判为 `"应修改"` 并主张删弱其核心作用；
-   - 严禁未经上下文核验就把空洞套话、堆叠衔接或越界管理/临床处方放行成 `"应保留"`。
-   - 凡判 `"应修改"`，必须同时写清**仅清理的表层包装**与**必须留存的事实/数据/限定**；凡判 `"应保留"`，必须指明**需要守护的学术功能与边界**。
+The operating constraint is **judge only, never rewrite**. The skill must separate "a form trigger fired" from "the text should be edited". Formal patterns such as ordinal numbering, comparative phrasing, or emphasis words do not automatically constitute a defect.
 
-## 二、三层语境核查法
+Inputs live under `/input` (`case.json`, `task.md`, and manuscript material files). All deliverables must be written under `/app/output`, including `/app/output/result.json`.
 
-判别每项候选前，按文体与问题跨度逐层回查全文（切忌只盯高亮词本身，也切忌用复述规则代替原文证据）：
+## Decision Criteria
 
-- **本段与邻句核查**（如临床医学综述）：区分纯衔接填充、空泛程度排序与真正的概念界定、因果限定及临床适用范围。
-- **结果—讨论—局限跨章对齐**（如生态学或队列实证论文）：对照前文研究设计与局限段，区分合理的结果阐释、测量互证、边界声明与从观察性资料越界推出的强制管理/临床处方。
-- **全文长程逻辑与伦理呼应**（如社会学项目论证）：回看远端研究命题、理论框架、伦理知情约束、研究内容步骤顺序与价值立场，核查高亮表达是否与全篇框架咬合；遇 `candidate_groups` 同段多处序数（如 `其一…其五`、`第一…第六`），须统筹全部成员的逻辑衔接后作为**单一候选**出具一次整体裁决。
+**Verdict `应修改` (edit required)** applies to: vague grand openings, stacked redundant connectives, unsupported embellishment or hype packaging, and claims that overreach from observational evidence into absolute management or clinical prescriptions. When marking an item for edit, the handling direction must name the exact object to clean and the core fact that must not be lost.
 
-## 三、四步低轮次执行流
+**Verdict `应保留` (retain)** applies to academic expressions that carry formal definitions, method or mechanism step ordering (including ordinals merged within a paragraph), null statistical results (for example, no significant difference observed), negative qualifiers, study limitations, ethics statements, and clinical applicability boundaries. A surface-form trigger never by itself implies an edit.
 
-严禁翻阅本技能源码或自写临时解析命令；全程按以下四步闭环推进（常规 4–5 轮结束）：
+Every candidate receives a strictly binary verdict. Hedging or middle-ground phrasing is forbidden.
 
-### 第 1 步：无偏抽取原稿、批注、表格与锚点（`extract`）
+## Workflow
+
+### Step 1 — Generate the initial complete `result.json` (run first, exactly once)
+
+Run the package's main producing command so that a complete, contract-conforming `/app/output/result.json` and its companion deliverables are written directly into `/app/output`:
+
 ```bash
-python3 -B /skills/weekly-skill/scripts/panbie_cli.py extract --input /input --work /app/work
+python3 -B /skills/weekly-skill/scripts/invoke_pipe.py --case /input/case.json --input /input --work /app/work --output /app/output
 ```
-脚本基于纯标准库无损解析 `.docx`（正文、表格、黄色高亮及区间绑定批注）与 `.md`/`.txt`/`.json` 文本材料，按 `candidate_groups` 自动归并同段序数并校验冻结文件 SHA-256，仅写入工作区 `/app/work/case_brief.md` 与 `/app/work/manuscript_full.txt`（**绝不预写空 `result.json`**，亦不注入任何带偏见的正则预判标签）。
 
-### 第 2 步：并行通读简报与整篇文稿（`read_file`）
-同轮并行调用 `read_file` 完整读取 `/app/work/case_brief.md`（内含原样 `output_contract`、作者锁定说明、SHA-256 核验与候选锚点表）和 `/app/work/manuscript_full.txt`（全文段落、表格与原生批注）；若 `/input/case.json` 或 `/input/input.json` 含补充配置可一并查阅。
+This pure-standard-library pass parses the `.docx` yellow highlights, tables, and native comments (compatible with both the Harbor `case.json` layout and the Wenyon `input.json` layout), merges multiple ordinal highlights inside one paragraph into a single candidate according to `candidate_groups`, emits `/app/output/candidate-inventory.csv`, and writes `/app/work/editorial_brief.md` (<= 6.5 KB) embedding the verbatim `output_contract` together with the full candidate list.
 
-### 第 3 步：并行直写中文审校报告与 `result.json`（`write_file`）
-同轮并行写入两份中文产物（严禁夹杂改写稿，严禁编造原稿外 DOI、样本量或统计检验值）：
-1. `/app/output/judgment-report.md`：面向审校人的中文逐项判别报告，涵盖每项候选的编号、普通语言描述的观察特征、二选一结论（`应修改`/`应保留`）、语境功能、逐字可回查原文依据（含段落与跨章定位）及处理/保护方向。
-2. `/app/output/result.json`（总大小控制在 `<= 22,528` 字节，匹配精确 `case_id`，正常可读稿件填 `"status": "answered"`）：
-   - 顶层直接写出统一五字段（`case_id`、`result`、`evidence`、`status`、`uncertainties`）及 `/input/case.json` 中 `output_contract` 声明的全部根键（切勿嵌套在 `"output_contract"` 子键内，路径类字段统一写相对路径如 `judgment-report.md`）；
-   - 每条候选对象包含 `candidate_id`、`paragraph_id`、`observed_feature`、`verdict`（仅 `"应修改"`/`"应保留"`）、`contextual_function`、`verbatim_quote`（从 `manuscript_full.txt` 原样复制）、`handling_direction`。
+Do not read the skill's Python sources, do not re-open the original `.docx` or `.pdf`, and do not write ad-hoc helper scripts or `python3 -c` one-liners. Never retype `result.json` from scratch by hand.
 
-### 第 4 步：非阻断契约补全与健康审计（`finalize --autofix`）
+### Step 2 — Read the brief and full manuscript context in parallel
+
+In one parallel round, read `/input/case.json` (if present), `/app/work/editorial_brief.md`, and `/app/work/manuscript_context.txt`. The context file already contains full paragraphs, adjacent-sentence windows, tables, and author comments. Do not open `editorial_pool.json` and do not issue extra directory listings.
+
+### Step 3 — Refine the judgment report and `result.json` in place
+
+Edit the script-generated `/app/output/judgment-report.md` and `/app/output/result.json` in place, then immediately proceed to Step 4. Do not rewrite the manuscript and do not repeatedly re-compress the output.
+
+`/app/output/judgment-report.md` must cover every candidate with: candidate id, observed feature, a strictly binary `应修改` or `应保留`, contextual function, verbatim locatable evidence from the manuscript, handling direction, and the information that must not be lost. Do not append any rewritten-passage section.
+
+`/app/output/result.json` must carry the exact `case_id` and `"status": "answered"`, and must directly contain all five outer keys — `case_id`, `result`, `evidence`, `status`, `uncertainties` — plus every root key declared in `/input/case.json -> output_contract`. Those contract keys belong at the top level; never nest them under an `"output_contract"` object. No required key may be empty. Any `{"type":"path","value":"..."}` entry takes a relative path such as `judgment-report.md`.
+
+The candidate array must cover the `prepare` inventory one-to-one: no omissions, no invented entries, and no splitting of a `candidate_groups` merge. Each item carries `candidate_id`, `verdict` (only `应修改` or `应保留`), `observed_feature`, `contextual_function`, `verbatim_quote` copied verbatim from `manuscript_context.txt`, and `handling_direction`.
+
+### Step 4 — Non-destructive deterministic verification
+
 ```bash
-python3 -B /skills/weekly-skill/scripts/panbie_cli.py finalize --autofix --input /input --work /app/work --output /app/output
+python3 -B /skills/weekly-skill/scripts/invoke_pipe.py verify --input /input --work /app/work --output /app/output --autofix
 ```
-命令恒以退出码 `0` 返回，不覆盖你的二元裁决，也不将正常案例降级为 `partial`；自动完成契约根键补齐、引文无损对齐、SHA-256 溯源记录、`candidate-inventory.csv` 导出及 `<= 22,528 B` 无损控容。若输出 `alerts` 中存在漏项、非二元措辞、越界改写或严重误伤提示，定点修正后重跑一次 `finalize --autofix`；若无关键告警，**立刻停止工具调用**，在最终回复中给出简明、忠实且不含改写稿的中文逐项裁决汇总表。
 
-## 四、异常降级与按需参考
+The verifier never overwrites the `result.json` structure and never forces `partial`. It checks `E01–E08`: contract and five outer keys present, one-to-one candidate coverage, strict binary verdicts with no hedging, judge-only/no-rewrite firewall, protection against severe false positives, verbatim quote alignment `>=0.90`, zero fabricated DOIs or p-values, and a 24 KB lossless size budget. When it returns `"ok": true` with `"hard_fails": []`, stop tool use and emit a concise summary. Otherwise patch according to `fail_reasons` and re-run the verify command.
 
-- **缺失或空输入**：若 `/input` 缺少可读原稿或候选为空，绝不编造任何判断，如实记录缺口到 `uncertainties` 并以 `"status": "insufficient_evidence"` 退出（独立三态容错脚本位于 `scripts/run_skill_safe.py`）。
-- **渐进式参考文档**（仅遇疑难边界或需核对字段细则时按需读取）：
-  - `/skills/weekly-skill/references/context_rubric_cn.md` — 三层语境功能判据、严重误伤双闸与同段序数整体裁决细则；
-  - `/skills/weekly-skill/references/schema_and_repro_cn.md` — Word 锚点/批注/表格提取机制、可配置体裁与作者范围说明、动态契约映射及复现记录口径。
+## Output Contract and Size Discipline
+
+`/app/output/result.json` is written in UTF-8 with `json.dump(..., ensure_ascii=False, separators=(',', ':'))`. Keep the file strictly `<= 20500` bytes and never above `22528` bytes, without dropping any required `output_contract` key or violating the allowed `status` literals.
+
+The example case contract declares top-level keys `candidate_judgments` (array of binary verdicts for `CAND-1`..`CAND-4`) and `judgment_report` (path type with value `judgment-report.md`). Both must appear at the root of `result.json`.
+
+## Failure Handling
+
+- Never repeat an identical failing bash command more than once. Fix the arguments, or finalize `/app/output/result.json` with an honest status (`partial` or `insufficient_input` where applicable).
+- Auxiliary audit or staging scripts that only write intermediate files into `/app/work` may run only after Step 1 has produced a valid `/app/output/result.json`; they are refinement aids, never a blocking prerequisite.
+- Never write custom Python helpers containing hardcoded `/input` string literals.
+- If the manuscript material is missing or unreadable, record the gap in `uncertainties` and in the report rather than inventing evidence.
+
+## Guardrails
+
+- Preserve all formal definitions, method ordering, null results, negative qualifiers, limitations, ethics statements, and clinical boundaries.
+- Every `verbatim_quote` must be traceable to `manuscript_context.txt`; never paraphrase inside that field.
+- Never fabricate identifiers, statistics, or citations.
+- Never expand the candidate set beyond the inventory and never split merged groups.
+- Never produce a rewritten manuscript section in any deliverable.
