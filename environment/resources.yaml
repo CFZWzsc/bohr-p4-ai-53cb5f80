@@ -1,0 +1,25 @@
+skill:
+  name: scholarly-context-adjudicator
+  version: "2.0.0"
+  track: scholarly-editorial-adjudication
+runtime:
+  interpreter: python3
+  min_version: "3.10"
+  stdlib_only_core: true
+  optional_pdf_readers:
+    - pymupdf
+    - pypdf
+entrypoint:
+  cli: scripts/run_skill_safe.py
+  commands:
+    - ingest
+    - finalize
+    - selftest
+paths:
+  input_dir: /input
+  work_dir: /app/work
+  output_dir: /app/output
+limits:
+  result_json_max_bytes: 19500
+  brief_max_bytes: 6000
+  stdout_max_bytes: 2000

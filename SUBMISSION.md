@@ -1,43 +1,28 @@
+# Scholarly Context Adjudicator 作品提交说明
+
 ## 好任务
 
-This skill addresses a recurring editorial problem in research manuscript production: a deterministic pre-pass flags surface patterns that resemble AI-style writing (ordinal numbering, comparative phrasing, emphasis words, stacked connectives), but a form trigger is not evidence of a defect. The skill performs contextual triage on manuscripts that contain yellow-highlighted candidate anchors, tables, and native Word comments, and decides for each located candidate whether it is a genuine editing defect or legitimate academic prose that must be protected.
+科研期刊与课题评审机构在批量引入确定性规则脚本初筛“疑似 AI 表达”时，普遍面临一项结构性难题：脚本只能捕获表层词形（如段内序数词、认识论限定短语、过渡连接词或强调句式），却无法分辨该表达在具体学术语境中究竟属于无信息包装，还是承担着不可或缺的科学功能。一旦机械套用词表判错，极易误删核心操作性定义、阴性统计检验、样本与季节外推局限、伦理审批声明或方法流程顺序；反之，若未经跨章节核验就盲目放行空泛开场、堆叠套话或违背观察性研究前提的强制管理处方，同样会削弱审校把关价值。
 
-Applicable objects and scenarios: `.docx` manuscripts with highlight-based candidate marking, accompanying tables, and author comments; editorial review of AI-feature triage before copyediting; pre-publication quality gates where formal definitions, method step ordering, null statistical results, negative qualifiers, study limitations, ethics statements, and clinical applicability boundaries must survive untouched.
-
-Typical inputs live under `/input`: `case.json` (case identity plus the declared `output_contract`), `task.md`, and the manuscript material files. The Harbor `case.json` layout and the Wenyon `input.json` layout are both accepted. Expected deliverables are written under `/app/output`: `result.json` conforming to `output_contract`, `judgment-report.md` covering every candidate, and `candidate-inventory.csv` as the auditable candidate list.
-
-Explicit non-goals: the skill never rewrites manuscript prose, never produces a rewritten-passage section, never expands or shrinks the candidate inventory, never splits a merged `candidate_groups` entry, and never fabricates identifiers, statistics, or citations. Out-of-scope cases include manuscripts with no candidate anchors, requests to improve style rather than adjudicate, and any task requiring new manuscript text.
-
-This matters because false positives in AI-style detection silently destroy scientific precision — removing a definition, a step ordinal, or a null result changes meaning — while missed hype and overreach survive into publication. A binary, evidence-locatable verdict per candidate makes the triage auditable and reversible.
+`scholarly-context-adjudicator` 专门针对科研稿件中的**只评不改（judgment-only）语境二元复核**场景设计：
+- **适用对象与典型输入**：附带黄色高亮或底纹锚点、表格、内容控件与原生批注的 Word 手稿（`.docx`），或带内联高亮标注的 Markdown/文本/PDF 稿件，配合 `case.json` 或 `input.json`（含 `candidate_groups` 序数归并映射、作者锁定批注及动态 `output_contract`）。
+- **期望交付物**：与冻结候选严格 1-to-1 对齐的 `/app/output/candidate-inventory.csv`、可读中文判别报告 `/app/output/judgment-report.md`，以及 `<= 19,500 B` 的机器可读 `/app/output/result.json`（顶层同时写入统一五外层字段及全部 `output_contract` 根键，每项严格输出 `"应修改"` 或 `"应保留"`、语境功能、逐字可回查原文依据及处理/保护方向）。
+- **明确边界**：严禁生成改写稿或替代段落，严禁扩大至未圈选句子，严禁拆散 `candidate_groups` 同段归并组，亦不编造稿件外的 DOI 或统计检验值。
 
 ## 好作品
 
-Division of labor is strict. `SKILL.md` defines scope, decision criteria (`应修改` versus `应保留`), the four-step workflow, the output contract, size discipline, and guardrails; it contains no executable logic. The Python scripts carry all determinism:
+本包采用零强制第三方依赖的纯 Python 3.10+ 分层架构，由入口 `SKILL.md`、四组核心引擎模块（`adjudicator_core/`）、统一 CLI 入口（`scripts/run_skill_safe.py`）、两份按需技术参考（`references/`）以及合成示例（`examples/marine_biogeochemistry_triage_demo/`）组成：
 
-- `scripts/invoke_pipe.py` is the single CLI entry point. It orchestrates the producing pass and the `verify` subcommand, resolves `/input`, `/app/work`, and `/app/output`, and never rewrites `result.json` structure.
-- `scripts/editorial_context_judge/__init__.py` exposes the package surface used by the entry point.
-- `scripts/editorial_context_judge/collect_lib.py` performs the deterministic pre-pass: parses `.docx` yellow highlights, tables, and native comments, normalizes both input layouts, merges multiple ordinal highlights inside one paragraph according to `candidate_groups`, emits `candidate-inventory.csv`, and writes `/app/work/editorial_brief.md` (<= 6.5 KB) embedding the verbatim `output_contract` plus the full candidate list, together with `/app/work/manuscript_context.txt` holding full paragraphs, adjacent-sentence windows, tables, and comments.
-- `scripts/editorial_context_judge/verify_ops.py` implements the non-destructive checks `E01–E08`: contract and five outer keys present, one-to-one candidate coverage, strict binary verdicts with no hedging, judge-only/no-rewrite firewall, protection against severe false positives, verbatim quote alignment, zero fabricated DOIs or p-values, and the size budget.
-
-Resource directories: none. The package is pure standard library and fully offline.
-
-Pipeline stages: (1) producing pass — parse materials, merge groups, write inventory, brief, and context; (2) contextual reading of the brief and context in one parallel round; (3) in-place refinement of `judgment-report.md` and `result.json`; (4) deterministic verification with `--autofix`.
-
-Exact invocations:
-
-```bash
-python3 -B /skills/weekly-skill/scripts/invoke_pipe.py --case /input/case.json --input /input --work /app/work --output /app/output
-python3 -B /skills/weekly-skill/scripts/invoke_pipe.py verify --input /input --work /app/work --output /app/output --autofix
-```
-
-Runtime distinguishes three failure classes explicitly. Missing or unreadable materials are recorded as gaps in `uncertainties` and in the report, with `status` set honestly (`insufficient_input` where applicable) rather than filled with invented evidence. Insufficient evidence for a specific candidate is expressed inside that candidate's `contextual_function` and `handling_direction` while the verdict stays strictly binary — hedging wording is rejected by the verifier. Execution failure (non-zero exit, unparsable input, contract violation) surfaces through `fail_reasons` and `hard_fails`, and an identical failing command is never repeated; arguments are corrected or the output is finalized with `partial`.
+1. **事件驱动 OOXML 流式解析（`adjudicator_core/xml_stream_parser.py`）**：基于标准库 `zipfile` 与 `xml.etree.ElementTree.iterparse` 状态机按文档原始顺序扫描 `word/document.xml` 与 `word/comments.xml`，完整支持跨空 run 断裂的黄色 `<w:highlight>`/`<w:shd>` 高亮合并、跨段落 `<w:commentRangeStart>/<w:commentRangeEnd>` 批注区间绑定、表格与 `<w:sdt>` 内容控件穿透，以及 `<w:del>` 修订删除严格过滤；同时内置 Markdown/文本解析、受 `try/except ImportError` 保护的可选 PDF 读取与源文件 SHA-256 校验。
+2. **输入归一化、序数归并与中性事实画像（`adjudicator_core/schema_consolidator.py`）**：统一兼容 Harbor `case.json`、Wenyon `input.json` 与 `review_notes.json` 等多套别名；严格依据 `candidate_groups` 的 `paragraph_anchor` 与成员列表将同段多处序数归并为单一冻结候选并动态推导编号前缀；为每条候选抽取纯客观中性事实（数值/单位/`p` 值、DOI/引文、Hyland 认识论限定四类词项、阴性统计、临床/伦理标记、界定与顺序结构及跨章节远距参照），简报中绝不植入带偏见的预判贬损标签。
+3. **中性档案发布与紧凑输出（`adjudicator_core/dossier_publisher.py`）**：`ingest` 阶段写出 `candidate-inventory.csv`、`<= 6 KB` 的 `triage_brief.md` 与 `manuscript_dossier.txt`，并提供正向状态枚举对齐及 `<= 2 KB` 紧凑 JSON 标准输出控容。
+4. **非破坏性 R01–R10 门禁与无损控容（`adjudicator_core/verdict_gatekeeper.py`）**：智能体直写报告与 `result.json` 后，`finalize --autofix` 通过递归生成器扫描与十项声明式规则门禁完成校验（五外层键与契约根键扁平闭环、1-to-1 冻结覆盖、严格二元裁决、只评不改防火墙、`>= 0.90` 引文对齐与自动贴合、定量/DOI/`p` 值守恒、Hyland 限定与阴性结果防误伤、零防御性推诿套话、紧凑 JSON `<= 19,500 B` 无损控容及伴随文件核查），绝不篡改合理裁决或将有效案例降级为 `partial`。
+5. **复用与容错入口（`scripts/run_skill_safe.py`）**：指向任意新案例目录即可复用 `ingest -> read_file -> write_file -> finalize --autofix` 四步闭环；面对路径缺失或空对象 `{}` 时，三态安全模式以退出码 `0` 输出 `insufficient_evidence` 并在 `uncertainties` 诚实披露缺项。
 
 ## 好效果
 
-Quality is enforced by verifiable local controls rather than claims. The verifier checks that `result.json` carries the exact `case_id`, `"status": "answered"`, all five outer keys — `case_id`, `result`, `evidence`, `status`, `uncertainties` — and every root key declared in `/input/case.json -> output_contract`, placed at the top level and never nested under an `"output_contract"` object, with no required key empty. Allowed `status` literals are validated against the enum, and any `{"type":"path","value":"..."}` entry must resolve to a relative path such as `judgment-report.md`.
+以下均为本机离线执行的真实核验记录（未捏造任何外部评测分数）：
 
-Candidate coverage is checked one-to-one against the `prepare` inventory: no omissions, no invented entries, no splitting of a `candidate_groups` merge. Each item must carry `candidate_id`, `verdict` (only `应修改` or `应保留`), `observed_feature`, `contextual_function`, `verbatim_quote`, and `handling_direction`. Verdicts are checked for strict binarity with hedging phrasing rejected, and the judge-only firewall rejects any rewritten manuscript section in any deliverable.
-
-Evidence integrity is verified by aligning every `verbatim_quote` against `manuscript_context.txt` at a `>=0.90` alignment threshold, so quotes are traceable and never paraphrased, and by scanning for fabricated DOIs or p-values. Protection against severe false positives is checked so that definitions, method ordering, null results, negative qualifiers, limitations, ethics statements, and clinical boundaries are not marked for edit.
-
-Size discipline is enforced by byte-budget control: `result.json` is serialized with `json.dump(..., ensure_ascii=False, separators=(',', ':'))` and kept compact under 22 KB, with a hard ceiling of 22528 bytes and a target of 20500 bytes, without dropping any required `output_contract` key. Script execution is deterministic and offline, using only the Python standard library, with graceful fallback when optional material files are absent. Verification runs as a local harness replay and contract self-check on the provided sample inputs, returning `"ok": true` with `"hard_fails": []` only when every check passes; otherwise `fail_reasons` drives a targeted patch and a single re-run.
+- **多特性 OOXML 与 R01–R10 对抗自检（`scripts/run_skill_safe.py --selftest`）**：在临时目录动态构造包含跨空 run 断裂黄色高亮、`<w:shd>` 底纹、跨段批注区间、表格内高亮、`<w:sdt>` 内容控件、`<w:del>` 修订删除及四步 `candidate_groups` 归并的真实 `.docx` 案例，全部 7 组测试一次性通过，覆盖正常闭环（8/8 候选去重统计准确）、契约提升/路径对象包裹/防 `partial` 降级、拆组/骑墙/改写拦截、引文 `>= 0.90` 贴合与伪造拦截、虚假 DOI/`p` 值与阴性结果误删拦截、防御推诿拦截，以及超 `19,500 B` 无损压缩与缺失/空输入三态退出码 `0`。
+- **双样例离线验证与三态冒烟**：分别在全新的海洋生物地球化学示例（`examples/marine_biogeochemistry_triage_demo/`）与冰川学样例、路径缺失目录及空 `{}` 输入上验证了 `ingest`、独立安全模式及三态退出码 `0`；静态检查、语法检查（`pyflakes`）与单包合规校验均 0 报错、0 警告，全部 16 个文件均为纯 UTF-8 文本且无二进制文件或字节码残留。
+- **已知边界与限制**：核心模块纯离线运行，不对扫描图片型文档执行 OCR；若待审稿件为 PDF 且当前运行环境未安装可选 `pymupdf` 或 `pypdf`，程序将如实记录 `pdf_backend_unavailable` 至诊断与 `uncertainties` 中，绝不凭空补造原文段落。

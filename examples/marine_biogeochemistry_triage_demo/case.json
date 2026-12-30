@@ -1,0 +1,35 @@
+{
+  "case_id": "DEMO-MARINE-BGC-01",
+  "genre": "海洋生物地球化学实证研究",
+  "disclaimer": "Synthetic estuarine carbon-nitrogen flux manuscript constructed strictly for offline contextual-adjudication demonstration.",
+  "instruction": "只判断不改稿：读取文稿与审校批注，按 candidate_groups 将同段四步观测序数归并为 MB-6，对 MB-1 至 MB-6 逐项输出严格二元裁决（应修改 / 应保留）、语境功能、原文可回查依据与处理方向。",
+  "candidate_groups": [
+    {
+      "id": "MB-6",
+      "scope": "同一自然段内四处原位采样序数高亮合并为单一候选输出一次",
+      "paragraph_anchor": "第一，布设底层声学多普勒流速剖面仪",
+      "members": [
+        "第一，",
+        "第二，",
+        "第三，",
+        "第四，"
+      ],
+      "label_on": "first_member",
+      "reference_boundary": "段内序数属于表层形式触发，承担野外观测与室内同位素测定的先后操作顺序，不自动等同套话缺陷。"
+    }
+  ],
+  "output_contract": {
+    "candidate_judgments": {
+      "type": "array",
+      "description": "Exact 1-to-1 binary editorial verdicts for MB-1 through MB-6"
+    },
+    "protection_ledger": {
+      "type": "object",
+      "description": "Read-only compliance summary, grouped ordinal handling, and protected scholarly clauses"
+    },
+    "judgment_report": {
+      "type": "path",
+      "value": "judgment-report.md"
+    }
+  }
+}
