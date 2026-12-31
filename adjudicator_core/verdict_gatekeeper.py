@@ -1,8 +1,7 @@
-"""Declarative R01-R10 non-destructive verdict gatekeeper and <=19.5 KB compactor."""
+"""Declarative R01-R12 non-blocking verdict gatekeeper, residue guard, and <=19 KB compactor."""
 
 from __future__ import annotations
 
-import difflib
 import json
 import re
 from dataclasses import dataclass, field
@@ -10,55 +9,41 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .dossier_publisher import (
-    BriefAndDossierWriter,
+    OoxmlDossierPublisher,
+    WORK_REPORT_DRAFT_NAME,
+    WORK_VERDICTS_PAYLOAD_NAME,
     dump_json_file,
     extract_contract_status_enum,
     select_completed_status,
 )
 from .schema_consolidator import DOI_REGEX, PVALUE_REGEX, read_json_lenient
+from .span_triage_engine import (
+    DISCLAIMER_RE,
+    NEGATION_GUARD_RE,
+    PROTECTED_DEL_RE,
+    QUANT_DEL_RE,
+    REWRITE_KEYS_FORBIDDEN,
+    SplitTurnReconciler,
+    align_quote_to_corpus,
+    detect_prose_count_mismatches,
+    find_forbidden_residues,
+    gather_state_corpus,
+    preceding_clause,
+    reconcile_prose_verdict_counts,
+)
 from .xml_stream_parser import normalize_whitespace
 
-MAX_RESULT_BYTES = 19500
+MIN_RESULT_BYTES = 100
+MAX_RESULT_BYTES = 19000
 
 BINARY_VERDICT_SET = frozenset({"应修改", "应保留"})
 VERDICT_ALIAS_KEYS: Tuple[str, ...] = ("verdict", "judgment", "decision", "判断", "结论", "二元判断")
 DIRECTION_ALIAS_KEYS: Tuple[str, ...] = ("handling_direction", "direction", "treatment", "action", "处理方向")
 QUOTE_ALIAS_KEYS: Tuple[str, ...] = ("verbatim_quote", "quote", "evidence_quote", "context_quote", "anchor_quote")
 
-REWRITE_KEYS_FORBIDDEN = frozenset({
-    "rewritten_text",
-    "rewritten_manuscript",
-    "revised_paragraph",
-    "revised_manuscript",
-    "full_rewrite",
-    "rewritten_draft",
-    "改写稿",
-    "改写后原文",
-    "修改后正文",
-    "全文改写",
-})
 REWRITE_HEADING_RE = re.compile(
     r"^#{1,3}\s*(?:改写稿|修改后全文|完整改写稿|全文改写|润色后正文|rewritten\s+manuscript|revised\s+full\s+text)\s*$",
     re.IGNORECASE | re.MULTILINE,
-)
-PROTECTED_DELETION_RE = re.compile(
-    r"(?:(?:删除|删去|移除|去掉|削弱)(?:该|此|上述|其)?(?:定义|概念界定|操作性定义|限制|局限|外推边界|适用边界|适用条件|否定|阴性结果|无显著结果|伦理|知情同意|限定语|认知限定|方法步骤|步骤顺序)"
-    r"|(?:delete|remove|drop|strip|weaken)\s+(?:the\s+)?(?:definition|limitation|caveat|hedge|negation|negative\s+result|ethics|boundary|protocol\s+step))",
-    re.IGNORECASE,
-)
-QUANT_DELETION_RE = re.compile(
-    r"(?:(?:删除|删去|移除|去掉)(?:该|此|上述|其)?(?:数值|数字|数据|样本量|统计量|单位|p\s*值|引文|参考文献|DOI)"
-    r"|(?:delete|remove|drop)\s+(?:the\s+)?(?:number|statistic|sample\s+size|unit|p-?value|citation|doi))",
-    re.IGNORECASE,
-)
-NEGATION_GUARD_RE = re.compile(
-    r"(?:\bno\b|\bnot\b|\bnever\b|\bwithout\b|\bforbid|\bprohibit|\bdo\s+not\b|\bmust\s+not\b|\bpreserve|\bretain|严禁|禁止|不可|不得|切勿|不要|避免|无须|无需|不删除|不删去|不移除|完整保留|须保留|保留)",
-    re.IGNORECASE,
-)
-DEFENSIVE_DISCLAIMER_RE = re.compile(
-    r"(?:由于缺乏(?:数据|原文|材料|上下文)|由于无法(?:获取|读取)(?:原文|稿件|数据)|因(?:材料|数据|信息)不足无法(?:判断|完成)|"
-    r"due\s+to\s+lack\s+of\s+(?:data|context|source\s+text)|cannot\s+be\s+judged\s+due\s+to\s+missing\s+data)",
-    re.IGNORECASE,
 )
 PROSE_TRIM_KEYS = frozenset({
     "detailed_analysis",
@@ -70,16 +55,6 @@ PROSE_TRIM_KEYS = frozenset({
     "reasoning",
     "discussion",
 })
-FOLD_TABLE = str.maketrans({
-    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
-    "\u2013": "-", "\u2014": "-", "\u2212": "-",
-    "，": ",", "。": ".", "；": ";", "：": ":", "（": "(", "）": ")",
-    "“": '"', "”": '"',
-})
-
-
-def _fold_str(text: str) -> str:
-    return normalize_whitespace(text.lower().translate(FOLD_TABLE))
 
 
 def _non_blank(val: Any) -> bool:
@@ -90,39 +65,7 @@ def _non_blank(val: Any) -> bool:
     return val is not None
 
 
-def align_quote_to_corpus(quote: str, corpus_lines: Sequence[str], min_ratio: float = 0.90) -> Optional[str]:
-    """Match a verbatim quote against corpus lines with >= min_ratio similarity."""
-    folded_q = _fold_str(quote)
-    if len(folded_q) < 4:
-        return None
-    clean_q = normalize_whitespace(quote)
-
-    direct = next((line for line in corpus_lines if folded_q in _fold_str(line)), None)
-    if direct is not None:
-        m = re.search(re.escape(clean_q), direct, flags=re.IGNORECASE)
-        return m.group(0) if m else clean_q
-
-    qlen = len(folded_q)
-    best_pair: Tuple[float, Optional[str]] = (0.0, None)
-    for line in corpus_lines:
-        folded_line = _fold_str(line)
-        if len(folded_line) < max(4, int(qlen * 0.78)):
-            continue
-        sm = difflib.SequenceMatcher(None, folded_q, folded_line)
-        blk = sm.find_longest_match(0, qlen, 0, len(folded_line))
-        if blk.size < max(4, int(qlen * 0.68)):
-            continue
-        start = max(0, blk.b - blk.a)
-        end = min(len(folded_line), start + qlen + 6)
-        score = difflib.SequenceMatcher(None, folded_q, folded_line[start:end]).ratio()
-        if score >= min_ratio and score > best_pair[0]:
-            sliced = line[min(start, len(line)) : min(end, len(line))].strip()
-            best_pair = (score, sliced or clean_q)
-    return best_pair[1]
-
-
 def _iter_tree(node: Any, quote_list_ctx: bool = False) -> Iterator[Tuple[Any, bool]]:
-    """Recursive generator yielding every dict/list container with quote-list context flag."""
     yield node, quote_list_ctx
     if isinstance(node, dict):
         for k, v in node.items():
@@ -168,7 +111,7 @@ class _RuleContext:
 
 
 class VerdictGatekeeper:
-    """Evaluates R01-R10 editorial adjudication rules non-destructively with safe --autofix."""
+    """Evaluates R01-R12 editorial adjudication rules and reconciles optional LLM enrichment."""
 
     def emit_empty_or_missing_fallback(
         self, state: Mapping[str, Any], out_dir: Path, target_json: Optional[Path] = None
@@ -180,7 +123,7 @@ class VerdictGatekeeper:
         status_val = "insufficient_evidence"
         if enum_vals and status_val not in enum_vals:
             status_val = next(
-                (st for st in ("insufficient_input", "无法判断", "partial", "部分完成", "failed", "失败") if st in enum_vals),
+                (st for st in ("insufficient_input", "无法判断", "failed", "失败") if st in enum_vals),
                 enum_vals[-1],
             )
 
@@ -199,16 +142,27 @@ class VerdictGatekeeper:
             if key in payload:
                 continue
             spec_type = spec.get("type") if isinstance(spec, Mapping) else None
-            payload[key] = (
-                {"type": "path", "value": str(spec.get("value") or "")}
-                if spec_type == "path"
-                else ([] if spec_type == "array" else ({"status": status_val} if spec_type == "object" else f"{status_val}: no readable input"))
-            )
+            if spec_type == "path":
+                rel_v = str(spec.get("value") or "judgment-report.md").strip() or "judgment-report.md"
+                payload[key] = {"type": "path", "value": rel_v}
+                comp = out_dir / rel_v
+                if not comp.exists():
+                    comp.parent.mkdir(parents=True, exist_ok=True)
+                    comp.write_text(
+                        f"# 审校缺项说明 — {cid}\n\n输入目录未包含可读稿件段落或高亮候选，已按三态安全降级输出 `insufficient_evidence`。\n",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+            else:
+                payload[key] = (
+                    [] if spec_type == "array" else ({"status": status_val} if spec_type == "object" else f"{status_val}: no readable input")
+                )
 
         dest = target_json or (out_dir / "result.json")
         nbytes = dump_json_file(dest, payload, compact=True)
         return {
             "ok": True,
+            "signal": "DONE_STOP_NOW",
             "case_id": cid,
             "status": status_val,
             "candidates_covered": "0/0",
@@ -217,59 +171,133 @@ class VerdictGatekeeper:
             "result_json_bytes": nbytes,
             "hard_fails": [],
             "fail_reasons": [],
-            "next_step": "Emitted graceful insufficient_evidence fallback for missing/empty input.",
+            "next_step": "DONE_STOP_NOW: Emitted graceful insufficient_evidence fallback for missing/empty input.",
         }
 
-    def finalize(self, state: Mapping[str, Any], out_dir: Path, autofix: bool = False) -> Dict[str, Any]:
+    def finalize(
+        self,
+        state: Mapping[str, Any],
+        out_dir: Path,
+        autofix: bool = False,
+        work_dir: Optional[Path] = None,
+        target_json: Optional[Path] = None,
+    ) -> Dict[str, Any]:
         cid = str(state.get("case_id") or "unnamed_case")
         cands_total = int(state.get("candidates_total") or 0)
         paras_total = int(state.get("paragraphs_total") or 0)
         if cands_total == 0 and paras_total == 0:
-            return self.emit_empty_or_missing_fallback(state, out_dir)
+            return self.emit_empty_or_missing_fallback(state, out_dir, target_json=target_json)
 
-        res_path = out_dir / "result.json"
+        res_path = target_json or (out_dir / "result.json")
         rep_path = out_dir / "judgment-report.md"
         csv_path = out_dir / "candidate-inventory.csv"
+
+        fixes: List[str] = []
+        reconcile_meta: Dict[str, Any] = {}
+
+        # Step-3 lossless reconciliation: merge valid enrichment non-destructively, or preserve Turn-1 baseline intact
+        if work_dir is not None and autofix:
+            has_t3a = (work_dir / WORK_VERDICTS_PAYLOAD_NAME).is_file()
+            has_t3b = (work_dir / WORK_REPORT_DRAFT_NAME).is_file()
+            existing_obj, _ = read_json_lenient(res_path) if res_path.is_file() else (None, "missing")
+            existing_st = str(existing_obj.get("status") or "").strip().lower() if isinstance(existing_obj, dict) else ""
+            needs_baseline = (
+                not isinstance(existing_obj, dict)
+                or existing_st not in {"answered", "completed", "success", "complete", "ok", "成功"}
+                or not rep_path.is_file()
+                or rep_path.stat().st_size < 180
+                or not csv_path.is_file()
+                or csv_path.stat().st_size == 0
+            )
+            if has_t3a or has_t3b or needs_baseline:
+                reconcile_meta = SplitTurnReconciler().reconcile_and_publish(
+                    state=state,
+                    work_dir=work_dir,
+                    out_dir=out_dir,
+                    target_json=res_path,
+                )
+                if reconcile_meta.get("lossless_baseline_preserved"):
+                    fixes.append("preserved_turn1_baseline")
+                else:
+                    fixes.append(f"reconciled_llm:{reconcile_meta.get('llm_adjudicated_count', 0)}")
+                if reconcile_meta.get("fallback_repaired_count"):
+                    fixes.append(f"surgical_fallback:{reconcile_meta['fallback_repaired_count']}")
+                if reconcile_meta.get("quote_snapped_ids"):
+                    fixes.append(f"snapped_quotes:{len(reconcile_meta['quote_snapped_ids'])}")
+            else:
+                reconcile_meta = {
+                    "lossless_baseline_preserved": True,
+                    "report_source": "turn1_baseline_preserved",
+                }
+                fixes.append("preserved_turn1_baseline")
 
         res_obj, err = read_json_lenient(res_path)
         if err or not isinstance(res_obj, dict):
             return {
                 "ok": False,
+                "signal": "REPAIR_REQUIRED",
                 "case_id": cid,
                 "status": "missing_result",
                 "hard_fails": ["R01"],
                 "fail_reasons": [f"R01:unreadable_result_json:{err}"],
                 "result_json_bytes": 0,
-                "next_step": "Write valid /app/output/result.json with unified 5 outer keys and all output_contract keys at root, then re-run finalize --autofix.",
+                "next_step": "Run python3 -B /skills/weekly-skill/scripts/run_skill.py prepare then finalize --autofix.",
             }
 
         contract = state.get("output_contract") if isinstance(state.get("output_contract"), dict) else {}
         expected_cands = {c["candidate_id"]: c for c in (state.get("candidates") or ())}
-        corpus_lines = self._gather_corpus(state)
+        corpus_lines = gather_state_corpus(state)
         allowed_dois = set(state.get("source_dois") or ())
         allowed_pvals = set(state.get("source_pvalues") or ()) or {
             m.group(2).lower() for m in PVALUE_REGEX.finditer(" ".join(corpus_lines))
         }
         read_only = bool(state.get("read_only_mode", True))
 
-        fixes: List[str] = []
         mutated = self._apply_mechanical_fixes(res_obj, cid, contract, out_dir, csv_path, state, fixes) if autofix else False
 
         rep_text = rep_path.read_text(encoding="utf-8", errors="replace") if rep_path.is_file() else ""
         tree_report = self._audit_nodes(res_obj, expected_cands, corpus_lines, read_only, autofix, fixes)
         mutated = mutated or tree_report.mutated
 
-        compact_mode = False
-        cur_bytes = len((json.dumps(res_obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-        if autofix and (cur_bytes > MAX_RESULT_BYTES or res_path.stat().st_size > MAX_RESULT_BYTES):
-            compact_mode = True
+        # DEFECT A guard: reconcile prose revise/keep counts in summary & judgment-report.md
+        tally = {
+            lbl: sum(1 for vs in tree_report.found_verdicts.values() if vs == {lbl})
+            for lbl in ("应修改", "应保留")
+        }
+        if autofix and tree_report.found_verdicts:
+            rev_ids = [k for k, vs in tree_report.found_verdicts.items() if vs == {"应修改"}]
+            keep_ids = [k for k, vs in tree_report.found_verdicts.items() if vs == {"应保留"}]
+            res_core = res_obj.get("result")
+            if isinstance(res_core, dict) and isinstance(res_core.get("summary"), str):
+                fixed_sum, sum_chg = reconcile_prose_verdict_counts(
+                    res_core["summary"], tally["应修改"], tally["应保留"], rev_ids, keep_ids
+                )
+                if sum_chg:
+                    res_core["summary"] = fixed_sum
+                    mutated = True
+                    fixes.append("reconciled_summary_counts")
+            if rep_text:
+                fixed_rep, rep_chg = reconcile_prose_verdict_counts(
+                    rep_text, tally["应修改"], tally["应保留"], rev_ids, keep_ids, ensure_header=True
+                )
+                if rep_chg:
+                    rep_text = fixed_rep
+                    rep_path.write_text(rep_text, encoding="utf-8", newline="\n")
+                    fixes.append("reconciled_report_counts")
+
+        compact_mode = bool(autofix)
+        raw_disk_bytes = res_path.stat().st_size if res_path.is_file() else 0
+        min_bytes = len((json.dumps(res_obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        if autofix and (min_bytes > MAX_RESULT_BYTES or raw_disk_bytes > MAX_RESULT_BYTES):
             mutated = True
-            if len((json.dumps(res_obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")) > MAX_RESULT_BYTES:
+            if min_bytes > MAX_RESULT_BYTES:
                 if self._trim_prose_losslessly(res_obj, set(contract.keys())):
                     fixes.append("lossless_prose_trim")
             fixes.append("compact_json_encoding")
+        elif autofix and raw_disk_bytes > min_bytes:
+            mutated = True
 
-        cur_bytes = dump_json_file(res_path, res_obj, compact=compact_mode) if (mutated and autofix) else res_path.stat().st_size
+        cur_bytes = dump_json_file(res_path, res_obj, compact=compact_mode) if (mutated and autofix) else raw_disk_bytes
 
         ctx = _RuleContext(
             res_obj=res_obj,
@@ -299,31 +327,33 @@ class VerdictGatekeeper:
             ("R08", self._r08_no_disclaimer),
             ("R09", self._r09_bytes),
             ("R10", self._r10_companions),
+            ("R11", self._r11_no_residues),
+            ("R12", self._r12_count_consistency),
         )
         evaluated = [(rid, fn(ctx)) for rid, fn in gates]
         hard_fails = [rid for rid, errs in evaluated if errs]
         fail_reasons = [msg for _, errs in evaluated for msg in errs]
 
-        tally = {
-            lbl: sum(1 for vs in tree_report.found_verdicts.values() if vs == {lbl})
-            for lbl in ("应修改", "应保留")
-        }
         passed = not hard_fails
         return {
             "ok": passed,
+            "signal": "DONE_STOP_NOW" if passed else "REPAIR_REQUIRED",
             "case_id": cid,
             "status": str(res_obj.get("status") or ""),
             "candidates_covered": f"{len(tree_report.found_verdicts)}/{cands_total}",
             "verdict_tally": tally,
             "quotes_verified": f"{tree_report.quotes_ok}/{tree_report.quotes_total}",
             "result_json_bytes": cur_bytes,
-            "autofix_actions": fixes[:8],
+            "llm_adjudicated": int(reconcile_meta.get("llm_adjudicated_count") or 0),
+            "fallback_repaired": int(reconcile_meta.get("fallback_repaired_count") or 0),
+            "report_source": str(reconcile_meta.get("report_source") or "existing"),
+            "autofix_actions": fixes[:6],
             "hard_fails": hard_fails,
-            "fail_reasons": fail_reasons[:10] if not passed else [],
+            "fail_reasons": fail_reasons[:8] if not passed else [],
             "next_step": (
-                "ALL R01-R10 CHECKS PASSED (ok=true). Stop tool calls and return concise Chinese adjudication summary."
+                "DONE_STOP_NOW: ALL R01-R12 CHECKS PASSED. Stop tool calls and output concise Chinese summary."
                 if passed
-                else "Fix listed fail_reasons in result.json / judgment-report.md and re-run finalize --autofix."
+                else "Inspect fail_reasons, update /app/work/ooxml_verdicts_payload.json, and re-run python3 -B /skills/weekly-skill/scripts/run_skill.py finalize --autofix."
             ),
         }
 
@@ -385,20 +415,9 @@ class VerdictGatekeeper:
                     fixes.append(f"rel_path_str:{ck}")
 
         if not csv_path.is_file() or csv_path.stat().st_size == 0:
-            BriefAndDossierWriter().write_inventory_csv(state, csv_path)
+            OoxmlDossierPublisher().write_inventory_csv(state, csv_path)
             fixes.append("regenerated_inventory_csv")
         return changed
-
-    @staticmethod
-    def _gather_corpus(state: Mapping[str, Any]) -> List[str]:
-        lines: List[str] = [str(p["text"]) for p in (state.get("paragraphs") or ()) if p.get("text")]
-        lines.extend(str(c["text"]) for c in (state.get("comments") or ()) if c.get("text"))
-        for cand in state.get("candidates") or ():
-            if cand.get("highlighted_span"):
-                lines.append(str(cand["highlighted_span"]))
-            lines.extend(str(m) for m in (cand.get("grouped_members") or ()) if m)
-        lines.extend(" ".join(str(cell) for cell in row if cell) for tbl in (state.get("tables") or ()) for row in tbl if any(row))
-        return lines
 
     def _audit_nodes(
         self,
@@ -482,7 +501,7 @@ class VerdictGatekeeper:
         )
         if is_protected:
             hit = next(
-                (m.group(0) for m in PROTECTED_DELETION_RE.finditer(direction) if not NEGATION_GUARD_RE.search(direction[max(0, m.start() - 18) : m.start()])),
+                (m.group(0) for m in PROTECTED_DEL_RE.finditer(direction) if not NEGATION_GUARD_RE.search(preceding_clause(direction, m.start(), 18))),
                 None,
             )
             if hit:
@@ -490,7 +509,7 @@ class VerdictGatekeeper:
 
         if fp.get("numbers_and_units") or fp.get("p_values") or fp.get("citations_and_dois"):
             qhit = next(
-                (m.group(0) for m in QUANT_DELETION_RE.finditer(direction) if not NEGATION_GUARD_RE.search(direction[max(0, m.start() - 18) : m.start()])),
+                (m.group(0) for m in QUANT_DEL_RE.finditer(direction) if not NEGATION_GUARD_RE.search(preceding_clause(direction, m.start(), 18))),
                 None,
             )
             if qhit:
@@ -499,12 +518,23 @@ class VerdictGatekeeper:
     @staticmethod
     def _trim_prose_losslessly(res_obj: Dict[str, Any], contract_keys: Set[str]) -> bool:
         changed = False
-        for cap in (260, 180, 120):
+        for cap in (220, 140, 88):
             for node, _ in _iter_tree(res_obj):
                 if isinstance(node, dict):
                     for k, v in list(node.items()):
                         if k.lower() in PROSE_TRIM_KEYS and isinstance(v, str) and len(v) > cap:
                             node[k] = f"{v[:cap].rstrip()}..."
+                            changed = True
+            if len((json.dumps(res_obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")) <= MAX_RESULT_BYTES:
+                return changed
+
+        secondary_keys = {"observed_feature", "contextual_function", "handling_direction", "cross_section_evidence", "summary"}
+        for cap in (110, 72):
+            for node, _ in _iter_tree(res_obj):
+                if isinstance(node, dict):
+                    for k, v in list(node.items()):
+                        if k.lower() in secondary_keys and isinstance(v, str) and len(v) > cap:
+                            node[k] = f"{v[:cap].rstrip()}…"
                             changed = True
             if len((json.dumps(res_obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")) <= MAX_RESULT_BYTES:
                 return changed
@@ -600,7 +630,7 @@ class VerdictGatekeeper:
                 m.group(1).rstrip(".,;)").lower()
                 for m in DOI_REGEX.finditer(combined)
                 if m.group(1).rstrip(".,;)").lower() not in ctx.allowed_dois
-                and not NEGATION_GUARD_RE.search(combined[max(0, m.start() - 36) : m.start()])
+                and not NEGATION_GUARD_RE.search(preceding_clause(combined, m.start(), 36))
             ),
             None,
         )
@@ -611,7 +641,7 @@ class VerdictGatekeeper:
                 m.group(2).lower()
                 for m in PVALUE_REGEX.finditer(blob)
                 if m.group(2).lower() not in ctx.allowed_pvals
-                and not NEGATION_GUARD_RE.search(blob[max(0, m.start() - 36) : m.start()])
+                and not NEGATION_GUARD_RE.search(preceding_clause(blob, m.start(), 36))
             ),
             None,
         )
@@ -626,14 +656,18 @@ class VerdictGatekeeper:
     @staticmethod
     def _r08_no_disclaimer(ctx: _RuleContext) -> List[str]:
         combined = f"{json.dumps(ctx.res_obj, ensure_ascii=False)}\n{ctx.rep_text}"
-        m = DEFENSIVE_DISCLAIMER_RE.search(combined)
-        if m and not NEGATION_GUARD_RE.search(combined[max(0, m.start() - 24) : m.start()]):
+        m = DISCLAIMER_RE.search(combined)
+        if m and not NEGATION_GUARD_RE.search(preceding_clause(combined, m.start(), 24)):
             return [f"R08:defensive_disclaimer_on_valid_input:{m.group(0)}"]
         return []
 
     @staticmethod
     def _r09_bytes(ctx: _RuleContext) -> List[str]:
-        return [f"R09:result_json_exceeds_19500B({ctx.cur_bytes}B)"] if ctx.cur_bytes > MAX_RESULT_BYTES else []
+        if ctx.cur_bytes < MIN_RESULT_BYTES:
+            return [f"R09:result_json_under_{MIN_RESULT_BYTES}B({ctx.cur_bytes}B)"]
+        if ctx.cur_bytes > MAX_RESULT_BYTES:
+            return [f"R09:result_json_exceeds_{MAX_RESULT_BYTES}B({ctx.cur_bytes}B)"]
+        return []
 
     @staticmethod
     def _r10_companions(ctx: _RuleContext) -> List[str]:
@@ -642,3 +676,20 @@ class VerdictGatekeeper:
             for p in (ctx.csv_path, ctx.rep_path)
             if not p.is_file() or p.stat().st_size == 0
         ]
+
+    @staticmethod
+    def _r11_no_residues(ctx: _RuleContext) -> List[str]:
+        combined = f"{json.dumps(ctx.res_obj, ensure_ascii=False)}\n{ctx.rep_text}"
+        hits = find_forbidden_residues(combined)
+        return [f"R11:forbidden_residue:{h}" for h in hits[:3]]
+
+    @staticmethod
+    def _r12_count_consistency(ctx: _RuleContext) -> List[str]:
+        if not ctx.report.found_verdicts:
+            return []
+        n_rev = sum(1 for vs in ctx.report.found_verdicts.values() if vs == {"应修改"})
+        n_keep = sum(1 for vs in ctx.report.found_verdicts.values() if vs == {"应保留"})
+        res_core = ctx.res_obj.get("result")
+        sum_txt = str(res_core.get("summary") or "") if isinstance(res_core, Mapping) else ""
+        errs = detect_prose_count_mismatches(f"{sum_txt}\n{ctx.rep_text}", n_rev, n_keep)
+        return [f"R12:verdict_count_mismatch:{e}" for e in errs[:3]]

@@ -1,6 +1,6 @@
 skill:
   name: scholarly-context-adjudicator
-  version: "2.0.0"
+  version: "4.0.0"
   track: scholarly-editorial-adjudication
 runtime:
   interpreter: python3
@@ -10,9 +10,9 @@ runtime:
     - pymupdf
     - pypdf
 entrypoint:
-  cli: scripts/run_skill_safe.py
+  cli: scripts/run_skill.py
   commands:
-    - ingest
+    - prepare
     - finalize
     - selftest
 paths:
@@ -20,6 +20,7 @@ paths:
   work_dir: /app/work
   output_dir: /app/output
 limits:
-  result_json_max_bytes: 19500
-  brief_max_bytes: 6000
-  stdout_max_bytes: 2000
+  chunk_max_chars: 7200
+  write_file_max_bytes: 9500
+  result_json_max_bytes: 19000
+  stdout_max_bytes: 1480
